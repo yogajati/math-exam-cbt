@@ -1056,7 +1056,6 @@ ANSWER: A`;
                 }
             } catch (e) {
                 console.warn("Gagal memuat registri akun:", e);
-                // Fallback: baca dari dokumen cadangan di exam_rooms/_AUTH_REGISTRY_ jika rules system_config belum dibuka
                 try {
                     const backupRef = doc(db, 'artifacts', appId, 'public', 'data', 'exam_rooms', '_AUTH_REGISTRY_');
                     const backupSnap = await getDoc(backupRef);
@@ -1087,7 +1086,6 @@ ANSWER: A`;
             } catch (e) {
                 console.warn("Menyimpan ke jalur cadangan exam_rooms:", e);
             }
-            // Selalu simpan salinan cadangan di exam_rooms/_AUTH_REGISTRY_ agar perangkat HP tetap bisa login meski rules system_config belum diupdate
             try {
                 const backupRef = doc(db, 'artifacts', appId, 'public', 'data', 'exam_rooms', '_AUTH_REGISTRY_');
                 await setDoc(backupRef, payload, { merge: true });
@@ -1188,7 +1186,6 @@ ANSWER: A`;
                 return;
             }
 
-            // Pastikan auth Firebase selesai inisialisasi jika dibuka cepat di gadget mobile
             if (!isCloudReady && auth && !currentUser) {
                 try {
                     await signInAnonymously(auth);
@@ -1201,7 +1198,6 @@ ANSWER: A`;
                 await loadSystemAuthRegistry();
             }
 
-            // Cek apakah Super Admin atau Akun Guru
             if (username === 'admin') {
                 if (password !== systemAuthData.adminPassword) {
                     showToast("Kata sandi Admin tidak sesuai.", "danger");
@@ -1236,27 +1232,30 @@ ANSWER: A`;
             activeRoomCode = roomInput || 'UJIAN-1';
             document.getElementById('active-teacher-room').textContent = activeRoomCode;
             document.getElementById('active-pkg-room-label').textContent = activeRoomCode;
+            document.getElementById('logged-in-fullname').textContent = loggedInAccount.fullName;
+            document.getElementById('logged-in-subjects-summary').textContent =
+                loggedInAccount.role === 'admin'
+                    ? 'Akses Penuh Seluruh Mata Pelajaran & Kelas Kurikulum Merdeka (X, XI, XII)'
+                    : `Mapel: ${loggedInAccount.subjects.join(', ')} • Kelas: ${loggedInAccount.classes.join(', ')}`;
 
-            // Update Header Info Identitas Login
             const roleBadge = document.getElementById('logged-in-role-badge');
             roleBadge.textContent = loggedInAccount.role === 'admin' ? 'SUPER ADMIN' : 'GURU MAPEL';
             roleBadge.className = loggedInAccount.role === 'admin'
                 ? "px-2.5 py-0.5 text-[11px] font-bold bg-amber-400 text-slate-950 rounded-md uppercase tracking-wide"
                 : "px-2.5 py-0.5 text-[11px] font-bold bg-slate-900 text-amber-400 rounded-md uppercase tracking-wide";
-            // Tampilkan / Sembunyikan Tab Admin secara ketat
+
             const adminTabBtn = document.getElementById('tab-btn-admin');
             const adminTabPanel = document.getElementById('teacher-tab-admin');
             if (loggedInAccount.role === 'admin') {
                 adminTabBtn.classList.remove('hidden');
+                initAdminManagementUI();
             } else {
                 adminTabBtn.classList.add('hidden');
                 adminTabPanel.classList.add('hidden');
             }
 
-            // Selalu mulai dari tab Monitoring agar tidak ada sisa tampilan tab sebelumnya
             switchTeacherTab('monitor');
 
-            // Muat Konfigurasi Ruang Ujian dari Cloud
             questionPackages = {};
             selectedPreviewPackageKey = null;
             if (isCloudReady && currentUser) {
@@ -1269,6 +1268,59 @@ ANSWER: A`;
                         examConfig.shuffleQuestions = data.shuffleQuestions !== false;
                         examConfig.shuffleOptions = data.shuffleOptions !== false;
                         examConfig.isClosed = Boolean(data.isClosed);
+                        if (data.kktp) {
+                            examConfig.kktp = {
+                                X: Number(data.kktp.X) || 75,
+                                XI: Number(data.kktp.XI) || 75,
+                                XII: Number(data.kktp.XII) || 75
+                            };
+                        }
+                        if (data.packagesJson) {
+                            questionPackages = JSON.parse(data.packagesJson);
+                        }
+                    }
+                } catch (e) {
+                    console.warn("Gagal memuat konfigurasi ruang:", e);
+                }
+            }
+
+            populateTeacherAssignedControls();
+            syncKktpInputsUI();
+            updateTeacherRoomClosedUI(examConfig.isClosed);
+            renderSavedPackagesList();
+            renderTeacherPreview();
+
+            currentRole = loggedInAccount.role;
+            switchView('teacher');
+            startTeacherCloudListeners();
+        };
+
+        window.switchTeacherTab = function(tabName) {
+            if (tabName === 'admin' && (!loggedInAccount || loggedInAccount.role !== 'admin')) {
+                tabName = 'monitor';
+            }
+            const tabs = ['monitor', 'bank', 'kktp', 'admin'];
+            tabs.forEach(t => {
+                const panel = document.getElementById(`teacher-tab-${t}`);
+                const btn = document.getElementById(`tab-btn-${t}`);
+                if (!panel || !btn) return;
+                if (t === tabName) {
+                    panel.classList.remove('hidden');
+                    btn.className = "px-3.5 py-2 rounded-lg text-xs font-semibold bg-white text-slate-900 shadow-2xs transition whitespace-nowrap";
+                } else {
+                    panel.classList.add('hidden');
+                    btn.className = "px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 transition whitespace-nowrap";
+                }
+            });
+            if (tabName === 'admin' && loggedInAccount?.role === 'admin') {
+                document.getElementById('tab-btn-admin').classList.remove('hidden');
+            } else if (!loggedInAccount || loggedInAccount.role !== 'admin') {
+                document.getElementById('tab-btn-admin').classList.add('hidden');
+            }
+        };
+
+        window.executeForceCollectAll = async function() {
+            closeForceCollectModal();
             const roomCodeToClose = (activeRoomCode || '').trim().toUpperCase();
             examConfig.isClosed = true;
             updateTeacherRoomClosedUI(true);
@@ -1283,7 +1335,6 @@ ANSWER: A`;
                         updatedAt: Date.now()
                     }, { merge: true });
 
-                    // Kumpulkan semua siswa yang statusnya masih 'working' pada ruang ini (baik di filter saat ini maupun seluruh list cloud)
                     const workingStudents = allCloudStudentsList.filter(s =>
                         !s.isDeleted &&
                         s.status === 'working' &&
@@ -1458,16 +1509,13 @@ ANSWER: A`;
         function populateTeacherAssignedControls() {
             if (!loggedInAccount) return;
 
-            // Dropdown Mata Pelajaran pada Form Unggah Soal
             const subjSelect = document.getElementById('package-subject-select');
             subjSelect.innerHTML = loggedInAccount.subjects.map(s => `<option value="${s}">${s}</option>`).join('');
 
-            // Dropdown Filter Mata Pelajaran di Tab Monitoring
             const filterSubjSelect = document.getElementById('filter-subject-select');
             filterSubjSelect.innerHTML = `<option value="ALL">Semua Mata Pelajaran (${loggedInAccount.subjects.length})</option>` +
                 loggedInAccount.subjects.map(s => `<option value="${s}">${s}</option>`).join('');
 
-            // Checklist Kelas Tujuan pada Form Unggah Soal
             const targetClassesDiv = document.getElementById('package-target-classes-container');
             targetClassesDiv.innerHTML = loggedInAccount.classes.map(cls => `
                 <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-700 cursor-pointer hover:border-emerald-400">
@@ -1541,7 +1589,6 @@ ANSWER: A`;
             const pkgKey = pkgName.toUpperCase();
             let questionsToSave = pendingUploadedQuestions;
 
-            // Jika guru hanya mengedit nama/kelas tanpa mengunggah file .txt baru, gunakan soal yang sudah ada
             if (questionsToSave.length === 0 && selectedPreviewPackageKey && questionPackages[selectedPreviewPackageKey]) {
                 questionsToSave = questionPackages[selectedPreviewPackageKey].questions;
             }
@@ -1551,7 +1598,6 @@ ANSWER: A`;
                 return;
             }
 
-            // Pertahankan gambar yang sudah pernah diunggah jika nama paket sama
             if (questionPackages[pkgKey] && Array.isArray(questionPackages[pkgKey].questions)) {
                 questionsToSave.forEach((q, idx) => {
                     if (!q.imageUrl && questionPackages[pkgKey].questions[idx]?.imageUrl) {
@@ -1598,7 +1644,7 @@ ANSWER: A`;
             }
 
             if (!isCloudReady || !currentUser) {
-                return true; // Tetap sukses di mode lokal
+                return true;
             }
 
             try {
@@ -1723,12 +1769,10 @@ ANSWER: A`;
                         canvas.width = w;
                         canvas.height = h;
                         const ctx = canvas.getContext('2d');
-                        // Beri latar putih agar PNG transparan tetap tajam saat dikonversi
                         ctx.fillStyle = '#ffffff';
                         ctx.fillRect(0, 0, w, h);
                         ctx.drawImage(img, 0, 0, w, h);
 
-                        // Kompresi adaptif agar ukuran per gambar ringan (< 120 KB)
                         let quality = 0.72;
                         let compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
                         while (compressedDataUrl.length > 160000 && quality > 0.35) {
@@ -1750,7 +1794,6 @@ ANSWER: A`;
                         if (savedOk) {
                             showToast(`Gambar soal No. ${qIdx + 1} berhasil diunggah & disimpan.`, "success");
                         } else {
-                            // Kembalikan gambar sebelumnya jika melebihi batas kapasitas
                             questionPackages[pkgKey].questions[qIdx].imageUrl = prevImage;
                             renderTeacherPreview();
                         }
@@ -1826,7 +1869,6 @@ ANSWER: A`;
                 `;
             }).join('');
 
-            // Pasang event listener secara langsung agar aman dari karakter kutip/spasi pada nama paket
             container.querySelectorAll('.q-image-file-input').forEach(input => {
                 input.addEventListener('change', (ev) => {
                     const qIdx = parseInt(ev.target.getAttribute('data-qidx'), 10);
@@ -1937,7 +1979,6 @@ ANSWER: A`;
             const filtered = allCloudStudentsList.filter(s => {
                 if (s.isDeleted === true) return false;
 
-                // Guru hanya melihat kelas yang diampunya (kecuali Admin)
                 if (loggedInAccount && loggedInAccount.role === 'teacher') {
                     if (s.className && !loggedInAccount.classes.includes(s.className)) return false;
                 }
@@ -2045,52 +2086,6 @@ ANSWER: A`;
             modal.classList.remove('flex');
         };
 
-        window.executeForceCollectAll = async function() {
-            closeForceCollectModal();
-            examConfig.isClosed = true;
-            updateTeacherRoomClosedUI(true);
-
-            if (isCloudReady && currentUser) {
-                try {
-                    const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'exam_rooms', activeRoomCode);
-                    await setDoc(roomRef, {
-                        isClosed: true,
-                        closedAt: Date.now(),
-                        updatedAt: Date.now()
-                    }, { merge: true });
-
-                    const workingStudents = latestStudentsList.filter(s => s.status === 'working');
-                    const updatePromises = workingStudents.map(s => {
-                        const evalRes = evaluateKetuntasan(s);
-                        const attemptRef = doc(db, 'artifacts', appId, 'public', 'data', 'exam_attempts', s.id);
-                        return setDoc(attemptRef, {
-                            status: 'finished',
-                            isTuntas: evalRes.isTuntas,
-                            kktpThreshold: evalRes.threshold,
-                            lastActivity: 'Dikumpulkan otomatis oleh guru (Waktu sesi berakhir)'
-                        }, { merge: true });
-                    });
-                    await Promise.all(updatePromises);
-                    showToast(`Sesi ditutup! ${workingStudents.length} siswa aktif langsung dikumpulkan.`, "success");
-                } catch (err) {
-                    console.error("Gagal menghentikan ujian:", err);
-                    showToast("Gagal menutup sesi di Cloud.", "danger");
-                }
-            } else {
-                showToast("Sesi ujian telah ditutup (Mode Lokal).", "info");
-            }
-        };
-
-        window.reopenExamRoom = async function() {
-            examConfig.isClosed = false;
-            updateTeacherRoomClosedUI(false);
-            if (isCloudReady && currentUser) {
-                const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'exam_rooms', activeRoomCode);
-                await setDoc(roomRef, { isClosed: false, updatedAt: Date.now() }, { merge: true });
-                showToast(`Akses ujian ruang ${activeRoomCode} dibuka kembali.`, "success");
-            }
-        };
-
         function renderMonitoringTable(students) {
             latestStudentsList = students;
             const tbody = document.getElementById('monitoring-table-body');
@@ -2190,7 +2185,6 @@ ANSWER: A`;
 
             const maxQCount = latestStudentsList.reduce((max, s) => Math.max(max, s.totalQuestions || 0), 0);
 
-            // SHEET 1: RINGKASAN NILAI & KETUNTASAN (KKTP)
             const sheet1Rows = latestStudentsList.map(s => {
                 const dateInfo = getAttemptDateParts(s);
                 const evalRes = evaluateKetuntasan(s);
@@ -2216,7 +2210,6 @@ ANSWER: A`;
                 };
             });
 
-            // SHEET 2: ANALISIS JAWABAN PER NOMOR SOAL
             const sheet2Rows = latestStudentsList.map(s => {
                 const detailsList = Array.isArray(s.questionDetails) ? s.questionDetails : [];
                 const answersObj = s.answers || {};
@@ -2245,7 +2238,6 @@ ANSWER: A`;
                 return rowObj;
             });
 
-            // SHEET 3: REKAP WAKTU PENGERJAAN PER NOMOR (DETIK)
             const sheet3Rows = latestStudentsList.map(s => {
                 const durationsObj = s.questionDurations || {};
                 let totalSec = 0;
@@ -2282,7 +2274,6 @@ ANSWER: A`;
                 XLSX.writeFile(wb, `Laporan_CBT_${fileLabel}${suffixStr}.xlsx`);
                 showToast("Laporan Multi-Sheet berhasil diunduh (3 Sheet lengkap).", "success");
             } else {
-                // Fallback CSV Terstruktur Multi-Bagian jika CDN XLSX terblokir
                 const buildCsvBlock = (title, rows) => {
                     if (!rows.length) return '';
                     const cols = Object.keys(rows[0]);
@@ -2481,18 +2472,15 @@ ANSWER: A`;
                 fetchedKktp = examConfig.kktp;
             }
 
-            // Filter paket soal yang dipasangkan dengan kelas siswa ini
             const allPkgList = Object.values(fetchedPackagesMap);
             let eligiblePackages = allPkgList.filter(pkg =>
                 Array.isArray(pkg.targetClasses) && pkg.targetClasses.includes(sClass) && pkg.questions && pkg.questions.length > 0
             );
 
-            // Jika tidak ada filter kelas spesifik, gunakan semua paket yang tersedia di ruang tersebut
             if (eligiblePackages.length === 0) {
                 eligiblePackages = allPkgList.filter(pkg => pkg.questions && pkg.questions.length > 0);
             }
 
-            // Fallback otomatis jika dijalankan di mode lokal / pratinjau tanpa mengunggah paket dulu
             if (eligiblePackages.length === 0 && !isCloudReady) {
                 const defaultParsed = parseAikenQuestionsList(SAMPLE_AIKEN_TXT);
                 if (defaultParsed.length > 0) {
@@ -2614,7 +2602,6 @@ ANSWER: A`;
                 }
             }, (err) => console.warn("Room lock listener error:", err));
 
-            // Listener kedua langsung pada dokumen sesi siswa agar tidak pernah terlewat
             if (studentSessionId) {
                 const attemptRef = doc(db, 'artifacts', appId, 'public', 'data', 'exam_attempts', studentSessionId);
                 unsubscribeStudentAttemptLock = onSnapshot(attemptRef, (docSnap) => {
@@ -2638,8 +2625,6 @@ ANSWER: A`;
             }
             showToast("Sesi ujian telah dihentikan oleh guru. Jawaban Anda otomatis dikumpulkan.", "warning");
             submitFinalExam(false, "Dikumpulkan otomatis oleh guru (Waktu sesi berakhir)");
-        }
-            }, (err) => console.warn("Room lock listener error:", err));
         }
 
         function generateDynamicWatermark(text) {
@@ -2739,7 +2724,6 @@ ANSWER: A`;
             renderStudentQuestion();
             await syncStudentStateToCloud();
 
-            // Verifikasi ganda jika guru baru saja menutup ruang ujian
             if (isCloudReady && currentUser && activeRoomCode) {
                 try {
                     const roomRef = doc(db, 'artifacts', appId, 'public', 'data', 'exam_rooms', activeRoomCode);
@@ -2748,6 +2732,15 @@ ANSWER: A`;
                         triggerForcedCollectionByTeacher();
                     }
                 } catch (e) {}
+            }
+        };
+
+        window.navigateQuestion = function(delta) {
+            const target = currentQuestionIndex + delta;
+            if (target >= 0 && target < activeStudentQuestions.length) {
+                recordActiveQuestionElapsed();
+                currentQuestionIndex = target;
+                renderStudentQuestion();
             }
         };
 
@@ -2876,7 +2869,6 @@ ANSWER: A`;
                 document.exitFullscreen().catch(() => {});
             }
 
-            // TAMPILAN AKHIR SISWA: HANYA TUNTAS / TIDAK TUNTAS (TANPA ANGKA NILAI)
             document.getElementById('result-student-subtitle').textContent =
                 `${studentData.attendanceNo} • ${studentData.name} (${studentData.className})`;
             document.getElementById('final-subject-name').textContent = studentData.subjectName;
